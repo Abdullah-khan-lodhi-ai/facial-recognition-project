@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Face Recognition</title>
+<link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+<style>
+.box { position: relative; display: inline-block; background: black; }
+.box video { display: block; max-width: 100%; max-height: 400px; }
+.box canvas { position: absolute; left: 0; top: 0; width: 100%; height: 100%; pointer-events: none; }
+#imgC { position: static; width: auto; height: auto; max-width: 100%; max-height: 400px; }
+</style>
+</head>
+<body class="p-3">
+<div class="container">
+  <h4>Face Recognition <span id="status" class="badge bg-secondary">checking...</span></h4>
+  <div id="msg" class="alert" style="display:none"></div>
+
+  <div class="row">
+    <div class="col-md-8">
+      <div class="card p-3 mb-3">
+        <div class="mb-2">
+          <input id="imgFile" type="file" accept="image/*">
+          <button class="btn btn-primary btn-sm" onclick="runImage()">Image</button>
+        </div>
+        <div class="mb-2">
+          <input id="vidFile" type="file" accept="video/*">
+          <button class="btn btn-secondary btn-sm" onclick="runVideo()">Video</button>
+          Skip: <select id="skip"><option>2</option><option selected>3</option><option>4</option></select>
+        </div>
+        <div class="mb-2">
+          <button class="btn btn-success btn-sm" onclick="startCam()">Start Webcam</button>
+          <button class="btn btn-danger btn-sm" onclick="stopCam()">Stop</button>
+          <button class="btn btn-info btn-sm" onclick="snapEnroll()">Snap & Enroll</button>
+        </div>
+        <div id="stats" class="mb-2"></div>
+        <div id="imgBox" class="box"><canvas id="imgC"></canvas></div>
+        <div id="vidBox" class="box" style="display:none"><video id="vid" controls playsinline></video><canvas id="vidC"></canvas></div>
+      </div>
+    </div>
+
+    <div class="col-md-4">
+      <div class="card p-3 mb-3">
+        <h6>Enroll Person</h6>
+        <input id="nameIn" class="form-control mb-2" placeholder="Name">
+        <input id="enFile" type="file" accept="image/*" class="form-control mb-2">
+        <button class="btn btn-primary btn-sm" onclick="enrollPhoto()">Enroll Photo</button>
+      </div>
+      <div class="card p-3">
+        <h6>Gallery</h6>
+        <div id="galList"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+var stream = null, camTimer = null, vidTimer = null, vidFrames = null, vidFps = 25, camCount = 0;
+var snapC = document.createElement("canvas");
+function el(id) { return document.getElementById(id); }
+function showMsg(txt, ok) { el("msg").style.display = "block"; el("msg").className = ok ? "alert alert-success" : "alert alert-danger"; el("msg").innerText = txt; }
+
+function drawBoxes(ctx, faces, cw, ch) {
+  if (cw > 0) ctx.clearRect(0, 0, cw, ch);
+  ctx.lineWidth = 2; ctx.font = "15px Arial";
+  for (var i = 0; i < faces.length; i++) {
+    var f = faces[i], x = f.box[0], y = f.box[1], w = f.box[2], h = f.box[3];
+    var col = f.name == "Unknown" ? "red" : "green";
+    ctx.strokeStyle = col; ctx.strokeRect(x, y, w, h);
+    ctx.fillStyle = col; ctx.fillText(f.name + " (" + f.dist + ")", x, y > 18 ? y - 5 : y + h + 15);
+  }
+}
+
+async function loadGallery() {
+  try {
+    var data = await (await fetch("/gallery")).json();
+    el("status").innerText = "online (th=" + data.thresh + ")";
+    var html = "";
+    for (var i = 0; i < data.people.length; i++) {
+      var p = data.people[i];
+      html += "<p>" + p.name + " (" + p.count + ") <button class='btn btn-sm btn-danger' onclick=\"delP('" + p.name + "')\">X</button></p>";
+    }
+    el("galList").innerHTML = html || "Empty";
+  } catch (e) { el("status").innerText = "offline"; showMsg("Server not running. Run: uvicorn backend:app --port 8000", false); }
+}
+
+async function delP(name) { await fetch("/gallery/" + name, { method: "DELETE" }); loadGallery(); }
+
+async function runImage() {
+  stopCam(); el("imgBox").style.display = "inline-block"; el("vidBox").style.display = "none";
+  var file = el("imgFile").files[0];
+  if (!file) return showMsg("Pick an image first", false);
+  var fd = new FormData(); fd.append("file", file);
+  try {
+    var data = await (await fetch("/image", { method: "POST", body: fd })).json();
+    if (data.error) return showMsg(data.error, false);
+    var img = new Image();
+    img.onload = function() { el("imgC").width = img.width; el("imgC").height = img.height; var ctx = el("imgC").getContext("2d"); ctx.drawImage(img, 0, 0); drawBoxes(ctx, data.faces, 0, 0); };
+    img.src = URL.createObjectURL(file);
+    el("stats").innerText = data.ms + " ms | " + data.fps + " fps | faces: " + data.faces.length;
+    if (data.faces.length == 0) showMsg("No face found", false);
+  } catch (e) { showMsg("Server not running", false); }
+}
+
+async function runVideo() {
+  stopCam(); el("imgBox").style.display = "none"; el("vidBox").style.display = "inline-block";
+  var file = el("vidFile").files[0];
+  if (!file) return showMsg("Pick a video first", false);
+  var fd = new FormData(); fd.append("file", file);
+  try {
+    var data = await (await fetch("/video?skip=" + el("skip").value, { method: "POST", body: fd })).json();
+    if (data.error) return showMsg(data.error, false);
+    vidFrames = data.frames; vidFps = data.vfps;
+    var v = el("vid"); v.srcObject = null; v.src = URL.createObjectURL(file); v.play();
+    el("stats").innerText = data.fps + " fps | " + data.ms + " ms";
+    clearInterval(vidTimer);
+    vidTimer = setInterval(function() {
+      var c = el("vidC");
+      if (!vidFrames || !v.videoWidth) return;
+      c.width = v.videoWidth; c.height = v.videoHeight;
+      drawBoxes(c.getContext("2d"), vidFrames[Math.min(vidFrames.length - 1, Math.floor(v.currentTime * vidFps))], c.width, c.height);
+    }, 40);
+  } catch (e) { showMsg("Server not running", false); }
+}
+
+async function sendCam() {
+  var v = el("vid"), c = el("vidC");
+  if (!v.videoWidth) return;
+  snapC.width = v.videoWidth; snapC.height = v.videoHeight; snapC.getContext("2d").drawImage(v, 0, 0);
+  var fd = new FormData(); fd.append("img_data", snapC.toDataURL("image/jpeg", 0.7)); fd.append("skip", el("skip").value); fd.append("count", camCount++);
+  try {
+    var data = await (await fetch("/webcam", { method: "POST", body: fd })).json();
+    c.width = v.videoWidth; c.height = v.videoHeight; drawBoxes(c.getContext("2d"), data.faces, c.width, c.height);
+    el("stats").innerText = data.fps + " fps | " + data.ms + " ms | faces: " + data.faces.length;
+  } catch (e) { showMsg("Server not running", false); stopCam(); }
+}
+
+async function startCam() {
+  clearInterval(vidTimer); vidFrames = null; el("imgBox").style.display = "none"; el("vidBox").style.display = "inline-block";
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ video: true });
+    var v = el("vid"); v.src = ""; v.srcObject = stream; v.play(); camCount = 0;
+    camTimer = setInterval(sendCam, 120);
+  } catch (e) { showMsg("Camera blocked or not found", false); }
+}
+
+function stopCam() {
+  clearInterval(camTimer); camTimer = null;
+  if (stream) { for (var i = 0; i < stream.getTracks().length; i++) stream.getTracks()[i].stop(); stream = null; }
+}
+
+async function enrollPhoto() {
+  var name = el("nameIn").value.trim(), file = el("enFile").files[0];
+  if (!name || !file) return showMsg("Enter name and pick photo", false);
+  var fd = new FormData(); fd.append("name", name); fd.append("file", file);
+  var data = await (await fetch("/enroll", { method: "POST", body: fd })).json();
+  if (data.error) showMsg(data.error, false); else { showMsg("Enrolled " + data.name, true); loadGallery(); }
+}
+
+async function snapEnroll() {
+  var name = el("nameIn").value.trim(), v = el("vid");
+  if (!name || !v.videoWidth) return showMsg("Enter name and start webcam first", false);
+  snapC.width = v.videoWidth; snapC.height = v.videoHeight; snapC.getContext("2d").drawImage(v, 0, 0);
+  var fd = new FormData(); fd.append("name", name); fd.append("img_data", snapC.toDataURL("image/jpeg", 0.9));
+  var data = await (await fetch("/enroll", { method: "POST", body: fd })).json();
+  if (data.error) showMsg(data.error, false); else { showMsg("Added snap for " + data.name, true); loadGallery(); }
+}
+
+loadGallery();
+</script>
+</body>
+</html>
