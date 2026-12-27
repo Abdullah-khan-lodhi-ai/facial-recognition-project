@@ -1,0 +1,13 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+lfw/
+lfw_funneled/
+data/
+dataset/
+*.tgz
+*.zip
+temp.jpg
+temp.mp4
+cam.jpg
